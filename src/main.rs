@@ -2,6 +2,8 @@
 // Declare our sibling files as modules (replaces #include headers).
 mod config;
 mod debug;
+mod engine;
+mod rng;
 mod state;
 mod ui;
 mod ui_bridge;
