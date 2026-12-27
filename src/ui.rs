@@ -91,18 +91,19 @@ impl SolvencyApp {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, height), egui::Sense::hover());
         let painter = ui.painter_at(rect);
 
-        painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(20, 23, 30));
+        // Dark scientific plot style
+        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(18, 20, 24));
         painter.rect_stroke(
             rect,
-            6.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(55, 62, 78)),
+            0.0,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(50, 54, 64)),
             egui::StrokeKind::Inside,
         );
 
-        let pad_l = 52.0;
-        let pad_r = 14.0;
-        let pad_t = 18.0;
-        let pad_b = 24.0;
+        let pad_l = 64.0;
+        let pad_r = 22.0;
+        let pad_t = 22.0;
+        let pad_b = 42.0;
         let plot = egui::Rect::from_min_max(
             egui::pos2(rect.min.x + pad_l, rect.min.y + pad_t),
             egui::pos2(rect.max.x - pad_r, rect.max.y - pad_b),
@@ -124,93 +125,177 @@ impl SolvencyApp {
             min_y = 0.0;
             max_y = res.assets_t0.max(1.0) * 1.2;
         }
+        let raw_span = (max_y - min_y).max(1.0);
+        min_y -= raw_span * 0.08;
+        max_y += raw_span * 0.08;
         let y_span = (max_y - min_y).max(1.0);
-        let x_steps = res.horizon_years.max(1) as f32;
+        let x_steps = res.horizon_years.max(1);
 
-        // Horizontal grid lines
-        for i in 0..=4 {
-            let frac = i as f32 / 4.0;
+        // Light gridlines + Y ticks
+        let font = egui::FontId::proportional(11.5);
+        let text_col = egui::Color32::from_rgb(220, 224, 232);
+        let grid_col = egui::Color32::from_rgb(40, 44, 52);
+        let axis_col = egui::Color32::from_rgb(155, 162, 174);
+        for i in 0..=5 {
+            let frac = i as f32 / 5.0;
             let y = plot.max.y - frac * plot.height();
             painter.line_segment(
                 [egui::pos2(plot.min.x, y), egui::pos2(plot.max.x, y)],
-                egui::Stroke::new(0.6, egui::Color32::from_rgb(42, 48, 60)),
+                egui::Stroke::new(0.8, grid_col),
+            );
+            painter.line_segment(
+                [egui::pos2(plot.min.x - 4.0, y), egui::pos2(plot.min.x, y)],
+                egui::Stroke::new(1.0, axis_col),
             );
             let val = min_y + frac as f64 * y_span;
             painter.text(
-                egui::pos2(rect.min.x + 6.0, y),
-                egui::Align2::LEFT_CENTER,
+                egui::pos2(plot.min.x - 8.0, y),
+                egui::Align2::RIGHT_CENTER,
                 format!("{:.0}k", val / 1000.0),
-                egui::FontId::proportional(10.0),
-                egui::Color32::from_rgb(160, 170, 185),
+                font.clone(),
+                text_col,
             );
         }
 
-        // Sample diverging paths
-        for (idx, path) in res.sample_paths.iter().enumerate() {
-            let color = if idx % 3 == 0 {
-                egui::Color32::from_rgba_unmultiplied(90, 180, 255, 110)
-            } else if idx % 3 == 1 {
-                egui::Color32::from_rgba_unmultiplied(120, 220, 170, 100)
-            } else {
-                egui::Color32::from_rgba_unmultiplied(245, 180, 90, 95)
-            };
-            let pts: Vec<egui::Pos2> = path
-                .iter()
-                .enumerate()
-                .map(|(t, &v)| {
-                    let x = plot.min.x + (t as f32 / x_steps) * plot.width();
-                    let y = plot.max.y - ((v - min_y) / y_span) as f32 * plot.height();
-                    egui::pos2(x, y)
-                })
-                .collect();
-            if pts.len() >= 2 {
-                painter.add(egui::Shape::line(pts, egui::Stroke::new(1.2, color)));
+        // Light vertical gridlines + X ticks
+        let x_tick_count = x_steps.min(6).max(1);
+        for i in 0..=x_tick_count {
+            let yr = (i as f32 / x_tick_count as f32 * x_steps as f32).round() as usize;
+            let x = plot.min.x + (yr as f32 / x_steps as f32) * plot.width();
+            painter.line_segment(
+                [egui::pos2(x, plot.min.y), egui::pos2(x, plot.max.y)],
+                egui::Stroke::new(0.8, grid_col),
+            );
+            painter.line_segment(
+                [egui::pos2(x, plot.max.y), egui::pos2(x, plot.max.y + 4.0)],
+                egui::Stroke::new(1.0, axis_col),
+            );
+            painter.text(
+                egui::pos2(x, plot.max.y + 8.0),
+                egui::Align2::CENTER_TOP,
+                format!("{yr}"),
+                font.clone(),
+                text_col,
+            );
+        }
+
+        // Shaded light-blue envelope band (min to max across sample paths per year)
+        if !res.sample_paths.is_empty() {
+            let mut upper = Vec::with_capacity(x_steps + 1);
+            let mut lower = Vec::with_capacity(x_steps + 1);
+            for t in 0..=x_steps {
+                let mut lo = f64::INFINITY;
+                let mut hi = f64::NEG_INFINITY;
+                for p in &res.sample_paths {
+                    if let Some(&v) = p.get(t) {
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                }
+                if lo.is_finite() && hi.is_finite() {
+                    let x = plot.min.x + (t as f32 / x_steps as f32) * plot.width();
+                    let y_hi = plot.max.y - ((hi - min_y) / y_span) as f32 * plot.height();
+                    let y_lo = plot.max.y - ((lo - min_y) / y_span) as f32 * plot.height();
+                    upper.push(egui::pos2(x, y_hi));
+                    lower.push(egui::pos2(x, y_lo));
+                }
+            }
+            if upper.len() >= 2 {
+                let mut poly = upper;
+                poly.extend(lower.into_iter().rev());
+                painter.add(egui::Shape::convex_polygon(
+                    poly,
+                    egui::Color32::from_rgba_unmultiplied(90, 145, 220, 55),
+                    egui::Stroke::NONE,
+                ));
             }
         }
 
-        // Highlighted mean path
+        // Bright steel-blue scatter dots for sample path points
+        let dot_col = egui::Color32::from_rgb(96, 158, 240);
+        for path in &res.sample_paths {
+            for (t, &v) in path.iter().enumerate() {
+                let x = plot.min.x + (t as f32 / x_steps as f32) * plot.width();
+                let y = plot.max.y - ((v - min_y) / y_span) as f32 * plot.height();
+                painter.circle_filled(egui::pos2(x, y), 2.5, dot_col);
+            }
+        }
+
+        // Crimson smooth mean line
+        let crimson = egui::Color32::from_rgb(220, 62, 82);
         if res.mean_path.len() >= 2 {
             let pts: Vec<egui::Pos2> = res
                 .mean_path
                 .iter()
                 .enumerate()
                 .map(|(t, &v)| {
-                    let x = plot.min.x + (t as f32 / x_steps) * plot.width();
+                    let x = plot.min.x + (t as f32 / x_steps as f32) * plot.width();
                     let y = plot.max.y - ((v - min_y) / y_span) as f32 * plot.height();
                     egui::pos2(x, y)
                 })
                 .collect();
-            painter.add(egui::Shape::line(
-                pts,
-                egui::Stroke::new(2.6, egui::Color32::from_rgb(255, 255, 255)),
-            ));
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(2.5, crimson)));
         }
 
-        // Labels
+        // Solid L-shaped axes
+        painter.line_segment(
+            [plot.min, egui::pos2(plot.min.x, plot.max.y)],
+            egui::Stroke::new(1.2, axis_col),
+        );
+        painter.line_segment(
+            [egui::pos2(plot.min.x, plot.max.y), plot.max],
+            egui::Stroke::new(1.2, axis_col),
+        );
+
+        // Axis titles
         painter.text(
-            egui::pos2(plot.min.x, rect.min.y + 4.0),
+            egui::pos2(plot.center().x, rect.max.y - 10.0),
+            egui::Align2::CENTER_BOTTOM,
+            "Time (years)",
+            egui::FontId::proportional(12.0),
+            text_col,
+        );
+        painter.text(
+            egui::pos2(rect.min.x + 8.0, rect.min.y + 6.0),
             egui::Align2::LEFT_TOP,
-            format!(
-                "Path Divergence ({} sample paths, white = mean) — 0 to {} yr",
-                res.sample_paths.len(),
-                res.horizon_years
-            ),
-            egui::FontId::proportional(11.0),
-            egui::Color32::from_rgb(215, 222, 235),
+            "Fund Value",
+            egui::FontId::proportional(11.5),
+            text_col,
+        );
+
+        // Top-right bordered legend box (matching scientific style)
+        let leg = egui::Rect::from_min_size(
+            egui::pos2(plot.max.x - 190.0, plot.min.y + 6.0),
+            egui::vec2(182.0, 44.0),
+        );
+        painter.rect_filled(leg, 0.0, egui::Color32::from_rgba_unmultiplied(24, 27, 33, 235));
+        painter.rect_stroke(
+            leg,
+            0.0,
+            egui::Stroke::new(0.8, egui::Color32::from_rgb(65, 70, 82)),
+            egui::StrokeKind::Inside,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(leg.min.x + 10.0, leg.min.y + 13.0),
+                egui::pos2(leg.min.x + 34.0, leg.min.y + 13.0),
+            ],
+            egui::Stroke::new(2.5, crimson),
         );
         painter.text(
-            egui::pos2(plot.min.x, rect.max.y - 6.0),
-            egui::Align2::LEFT_BOTTOM,
-            "t = 0",
-            egui::FontId::proportional(10.0),
-            egui::Color32::from_rgb(160, 170, 185),
+            egui::pos2(leg.min.x + 42.0, leg.min.y + 13.0),
+            egui::Align2::LEFT_CENTER,
+            "Mean trajectory",
+            font.clone(),
+            text_col,
         );
+        painter.circle_filled(egui::pos2(leg.min.x + 22.0, leg.min.y + 30.0), 3.0, dot_col);
         painter.text(
-            egui::pos2(plot.max.x, rect.max.y - 6.0),
-            egui::Align2::RIGHT_BOTTOM,
-            format!("t = {} yr", res.horizon_years),
-            egui::FontId::proportional(10.0),
-            egui::Color32::from_rgb(160, 170, 185),
+            egui::pos2(leg.min.x + 42.0, leg.min.y + 30.0),
+            egui::Align2::LEFT_CENTER,
+            format!("Sample paths (n={})", res.sample_paths.len()),
+            font,
+            text_col,
         );
     }
 
@@ -219,11 +304,12 @@ impl SolvencyApp {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, height), egui::Sense::hover());
         let painter = ui.painter_at(rect);
 
-        painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(20, 23, 30));
+        // Dark scientific cumulative loss curve (CDF) instead of bars
+        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(18, 20, 24));
         painter.rect_stroke(
             rect,
-            6.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(55, 62, 78)),
+            0.0,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(50, 54, 64)),
             egui::StrokeKind::Inside,
         );
 
@@ -231,10 +317,10 @@ impl SolvencyApp {
             return;
         }
 
-        let pad_l = 16.0;
-        let pad_r = 16.0;
+        let pad_l = 56.0;
+        let pad_r = 22.0;
         let pad_t = 22.0;
-        let pad_b = 22.0;
+        let pad_b = 42.0;
         let plot = egui::Rect::from_min_max(
             egui::pos2(rect.min.x + pad_l, rect.min.y + pad_t),
             egui::pos2(rect.max.x - pad_r, rect.max.y - pad_b),
@@ -243,68 +329,131 @@ impl SolvencyApp {
         let min_l = res.losses[0];
         let max_l = *res.losses.last().unwrap_or(&min_l);
         let span = (max_l - min_l).max(1.0);
-        let bins = 28usize;
-        let mut counts = vec![0usize; bins];
-        for &l in &res.losses {
-            let b = (((l - min_l) / span) * (bins - 1) as f64).clamp(0.0, (bins - 1) as f64)
-                as usize;
-            counts[b] += 1;
-        }
-        let max_c = *counts.iter().max().unwrap_or(&1).max(&1) as f32;
-        let bar_w = plot.width() / bins as f32;
 
-        for (i, &c) in counts.iter().enumerate() {
-            let h = (c as f32 / max_c) * plot.height();
-            let x0 = plot.min.x + i as f32 * bar_w + 1.0;
-            let x1 = (x0 + bar_w - 2.0).max(x0);
-            let bar_rect = egui::Rect::from_min_max(
-                egui::pos2(x0, plot.max.y - h),
-                egui::pos2(x1, plot.max.y),
+        let font = egui::FontId::proportional(11.5);
+        let text_col = egui::Color32::from_rgb(220, 224, 232);
+        let grid_col = egui::Color32::from_rgb(40, 44, 52);
+        let axis_col = egui::Color32::from_rgb(155, 162, 174);
+        let dot_col = egui::Color32::from_rgb(96, 158, 240);
+        let crimson = egui::Color32::from_rgb(220, 62, 82);
+
+        // Horizontal grid & Y probability ticks (0% to 100%)
+        for i in 0..=4 {
+            let frac = i as f32 / 4.0;
+            let y = plot.max.y - frac * plot.height();
+            painter.line_segment(
+                [egui::pos2(plot.min.x, y), egui::pos2(plot.max.x, y)],
+                egui::Stroke::new(0.8, grid_col),
             );
-            let bin_mid = min_l + ((i as f64 + 0.5) / bins as f64) * span;
-            let col = if bin_mid >= res.scr_99_5 {
-                egui::Color32::from_rgb(220, 65, 65)
-            } else {
-                egui::Color32::from_rgb(75, 145, 225)
-            };
-            painter.rect_filled(bar_rect, 2.0, col);
+            painter.line_segment(
+                [egui::pos2(plot.min.x - 4.0, y), egui::pos2(plot.min.x, y)],
+                egui::Stroke::new(1.0, axis_col),
+            );
+            painter.text(
+                egui::pos2(plot.min.x - 8.0, y),
+                egui::Align2::RIGHT_CENTER,
+                format!("{:.0}%", frac * 100.0),
+                font.clone(),
+                text_col,
+            );
         }
 
-        // Red vertical line for 99.5% VaR (SCR)
+        // Vertical grid & X loss ticks
+        for i in 0..=4 {
+            let frac = i as f32 / 4.0;
+            let x = plot.min.x + frac * plot.width();
+            painter.line_segment(
+                [egui::pos2(x, plot.min.y), egui::pos2(x, plot.max.y)],
+                egui::Stroke::new(0.8, grid_col),
+            );
+            painter.line_segment(
+                [egui::pos2(x, plot.max.y), egui::pos2(x, plot.max.y + 4.0)],
+                egui::Stroke::new(1.0, axis_col),
+            );
+            let val = min_l + frac as f64 * span;
+            painter.text(
+                egui::pos2(x, plot.max.y + 8.0),
+                egui::Align2::CENTER_TOP,
+                format!("{:.0}", val),
+                font.clone(),
+                text_col,
+            );
+        }
+
+        // Build cumulative curve points (sampled cleanly up to 60 points for crisp dots)
+        let total = res.losses.len();
+        let stride = (total / 48).max(1);
+        let mut curve_pts = Vec::new();
+        for (idx, &l) in res.losses.iter().enumerate() {
+            if idx % stride == 0 || idx == total - 1 {
+                let x = plot.min.x + (((l - min_l) / span) as f32) * plot.width();
+                let cdf = (idx + 1) as f32 / total as f32;
+                let y = plot.max.y - cdf * plot.height();
+                curve_pts.push(egui::pos2(x, y));
+            }
+        }
+
+        // Soft shaded area under the CDF curve
+        if curve_pts.len() >= 2 {
+            let mut fill_poly = curve_pts.clone();
+            fill_poly.push(egui::pos2(curve_pts.last().unwrap().x, plot.max.y));
+            fill_poly.push(egui::pos2(curve_pts[0].x, plot.max.y));
+            painter.add(egui::Shape::convex_polygon(
+                fill_poly,
+                egui::Color32::from_rgba_unmultiplied(90, 145, 220, 50),
+                egui::Stroke::NONE,
+            ));
+            painter.add(egui::Shape::line(
+                curve_pts.clone(),
+                egui::Stroke::new(2.2, crimson),
+            ));
+            for pt in curve_pts {
+                painter.circle_filled(pt, 2.8, dot_col);
+            }
+        }
+
+        // 99.5% VaR vertical crimson marker
         let var_x = plot.min.x
             + (((res.scr_99_5 - min_l) / span).clamp(0.0, 1.0) as f32) * plot.width();
         painter.line_segment(
             [egui::pos2(var_x, plot.min.y), egui::pos2(var_x, plot.max.y)],
-            egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 95, 95)),
+            egui::Stroke::new(1.5, crimson),
         );
+        let (lbl_x, lbl_align) = if var_x > plot.max.x - 130.0 {
+            (var_x - 6.0, egui::Align2::RIGHT_TOP)
+        } else {
+            (var_x + 6.0, egui::Align2::LEFT_TOP)
+        };
         painter.text(
-            egui::pos2(var_x, plot.min.y - 2.0),
-            egui::Align2::CENTER_BOTTOM,
-            format!("99.5% VaR: {:.0}", res.scr_99_5),
-            egui::FontId::proportional(10.0),
-            egui::Color32::from_rgb(255, 140, 140),
+            egui::pos2(lbl_x, plot.min.y + 6.0),
+            lbl_align,
+            format!("VaR 99.5% = {:.0}", res.scr_99_5),
+            font.clone(),
+            crimson,
         );
 
+        // Axes & labels
+        painter.line_segment(
+            [plot.min, egui::pos2(plot.min.x, plot.max.y)],
+            egui::Stroke::new(1.2, axis_col),
+        );
+        painter.line_segment(
+            [egui::pos2(plot.min.x, plot.max.y), plot.max],
+            egui::Stroke::new(1.2, axis_col),
+        );
         painter.text(
-            egui::pos2(plot.min.x, rect.min.y + 4.0),
+            egui::pos2(plot.center().x, rect.max.y - 10.0),
+            egui::Align2::CENTER_BOTTOM,
+            "1-Year Own Funds Loss",
+            egui::FontId::proportional(12.0),
+            text_col,
+        );
+        painter.text(
+            egui::pos2(rect.min.x + 8.0, rect.min.y + 6.0),
             egui::Align2::LEFT_TOP,
-            "1-Year Loss Distribution (Own Funds Loss)",
-            egui::FontId::proportional(11.0),
-            egui::Color32::from_rgb(215, 222, 235),
-        );
-        painter.text(
-            egui::pos2(plot.min.x, rect.max.y - 5.0),
-            egui::Align2::LEFT_BOTTOM,
-            format!("{:.0}", min_l),
-            egui::FontId::proportional(10.0),
-            egui::Color32::from_rgb(160, 170, 185),
-        );
-        painter.text(
-            egui::pos2(plot.max.x, rect.max.y - 5.0),
-            egui::Align2::RIGHT_BOTTOM,
-            format!("{:.0}", max_l),
-            egui::FontId::proportional(10.0),
-            egui::Color32::from_rgb(160, 170, 185),
+            "Cumulative Probability",
+            font,
+            text_col,
         );
     }
 }
